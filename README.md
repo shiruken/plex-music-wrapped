@@ -56,13 +56,17 @@ This prints your Plex account IDs and a listening summary, and saves a local cac
 3. Generate the Wrapped HTML decks:
 
 ```bash
+# Automatically includes all Plex users with plays in that year
+python3 plex_music_wrapped.py --year 2026
+
+# Optional: filter specific users or map Plex usernames/IDs to friendly display names
 python3 plex_music_wrapped.py --year 2026 --users "1=Alice,2=Bob"
 ```
 
 Output files are written to `./wrapped/`:
 - `wrapped/index.html` — quick launcher linking to all decks
-- `wrapped/alice.html`, `wrapped/bob.html` — standalone individual decks
-- `wrapped/together.html` — standalone shared deck
+- `wrapped/<user>.html` — standalone individual deck per active user
+- `wrapped/together.html` — standalone shared deck (generated automatically when 2+ users are active)
 
 ## Viewing & Sharing
 
@@ -80,7 +84,7 @@ Output files are written to `./wrapped/`:
 | Flag | Description |
 | :--- | :--- |
 | `--year` | Year to recap (default: current year) |
-| `--users` | Comma-separated `accountID=DisplayName` or `username=DisplayName` pairs |
+| `--users` | Optional: comma-separated `accountID=DisplayName` or `username=DisplayName` pairs (default: all active Plex users) |
 | `--exclude-artists` | Comma-separated artist names to exclude (e.g., sleep playlists) |
 | `--night-cutoff` | Drop plays from this hour (`0`–`23`) until 5 AM |
 | `--tz` | IANA timezone, e.g. `America/Los_Angeles` (default: local timezone) |
