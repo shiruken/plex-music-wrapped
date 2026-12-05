@@ -1078,27 +1078,6 @@ def build_individual_html(name, s, year, art: ArtworkFetcher):
         )
     )
 
-    # 6b. New Discoveries (artists never played on Plex before this year)
-    if s["top_new_artists"]:
-        new_art_items = [
-            (
-                f'{e(a)}<small>First played {fmt_date_short(first_t)}</small>',
-                f"{n:,}",
-                artist_uri(art, s["art_thumb"], s["art_fallback"], a, 160),
-                a,
-            )
-            for a, n, first_t in s["top_new_artists"]
-        ]
-        cards.append(
-            card(
-                "c14",
-                f"New discoveries · {year}",
-                f'<h2>{plural(s["new_artists_count"], "brand-new artist")}.</h2>'
-                f'<ol class="rank">{rank_list(new_art_items)}</ol>'
-                f'<p class="muted">Artists you had never played on Plex before {year}.</p>',
-            )
-        )
-
     # 7. Top Genres & Release Decades
     genre_rows = []
     if s["top_genres"]:
@@ -1123,6 +1102,27 @@ def build_individual_html(name, s, year, art: ArtworkFetcher):
             extra_bg='<div class="blob" style="width:280px;height:280px;background:#ec4899;bottom:-100px;right:-80px;opacity:.25"></div>',
         )
     )
+
+    # 7b. New Discoveries (artists never played on Plex before this year)
+    if s["top_new_artists"]:
+        new_art_items = [
+            (
+                f'{e(a)}<small>First played {fmt_date_short(first_t)}</small>',
+                f"{n:,}",
+                artist_uri(art, s["art_thumb"], s["art_fallback"], a, 160),
+                a,
+            )
+            for a, n, first_t in s["top_new_artists"]
+        ]
+        cards.append(
+            card(
+                "c14",
+                f"New discoveries · {year}",
+                f'<h2>{plural(s["new_artists_count"], "brand-new artist")}.</h2>'
+                f'<ol class="rank">{rank_list(new_art_items)}</ol>'
+                f'<p class="muted">Artists you had never played on Plex before {year}.</p>',
+            )
+        )
 
     # 8. Biggest Day & Longest Streak
     b_day, b_n, b_mins, b_top = s["big_day"]
