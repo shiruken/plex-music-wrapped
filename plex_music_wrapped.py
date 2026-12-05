@@ -496,6 +496,8 @@ def compute_user_stats(all_plays, year):
     day_plays = Counter()
     day_secs = Counter()
     day_artists = defaultdict(Counter)
+    month_artists = [Counter() for _ in range(12)]
+    first_play_in_year = {}
 
     for p in cur:
         a = p["artist"]
@@ -524,12 +526,55 @@ def compute_user_stats(all_plays, year):
 
         t = p["t"]
         months[t.month - 1] += p["secs"]
+        month_artists[t.month - 1][a] += 1
+        if a not in first_play_in_year or t < first_play_in_year[a]:
+            first_play_in_year[a] = t
         hours[t.hour] += 1
         wdays[t.weekday()] += p["secs"]
         d = t.date()
         day_plays[d] += 1
         day_secs[d] += p["secs"]
         day_artists[d][a] += 1
+
+    # New discoveries: artists played in `year` that were never played in any earlier year
+    prior_artists = {p["artist"] for p in all_plays if p["year"] < year}
+    if prior_artists:
+        new_arts = [
+            (a, cnt, first_play_in_year[a])
+            for a, cnt in art_plays.most_common()
+            if a not in prior_artists
+        ]
+    else:
+        new_arts = []
+
+    # Monthly #1 artist ("Your year in chapters")
+    monthly_top_artists = [
+        mc.most_common(1)[0] if mc else None
+        for mc in month_artists
+    ]
+
+    # Top Artist Sprint: cumulative monthly plays for Top 5 artists (Jan-Dec)
+    top5_names = [a for a, _ in art_plays.most_common(5)]
+    sprint_series = []
+    for a in top5_names:
+        running = 0
+        pts = []
+        for m_idx in range(12):
+            running += month_artists[m_idx].get(a, 0)
+            pts.append(running)
+        sprint_series.append((a, pts))
+
+    sprint_takeover = None
+    if len(sprint_series) >= 2:
+        prev_leader = None
+        for m_idx in range(12):
+            vals = [(pts[m_idx], a) for a, pts in sprint_series]
+            best_v, best_a = max(vals, key=lambda x: x[0])
+            if best_v == 0:
+                continue
+            if prev_leader is not None and best_a != prev_leader and best_a == top5_names[0]:
+                sprint_takeover = m_idx
+            prev_leader = best_a
 
     top_artist = art_plays.most_common(1)[0][0]
     top_first = min(p["t"] for p in cur if p["artist"] == top_artist)
@@ -571,6 +616,11 @@ def compute_user_stats(all_plays, year):
         "top_artists": art_plays.most_common(5),
         "top_albums": alb_plays.most_common(5),
         "top_tracks": trk_plays.most_common(5),
+        "sprint_series": sprint_series,
+        "sprint_takeover": sprint_takeover,
+        "new_artists_count": len(new_arts),
+        "top_new_artists": new_arts[:5],
+        "monthly_top_artists": monthly_top_artists,
         "top_genres": genres.most_common(5),
         "decades": dict(sorted(decades.items())),
         "avg_release_year": round(sum(rel_years) / len(rel_years)) if rel_years else None,
@@ -579,6 +629,7 @@ def compute_user_stats(all_plays, year):
         "peak_hour": max(range(24), key=lambda h: hours[h]),
         "peak_month": max(range(12), key=lambda m: months[m]),
         "top_wday": wdays.most_common(1)[0][0],
+        "weekend_share": (wdays[5] + wdays[6]) / max(1, sum(wdays.values())),
         "big_day": (big_day, big_day_n, big_day_mins, big_day_top_art),
         "streak": (streak_len, streak_start, streak_end),
         "by_year_secs": dict(sorted(by_year_secs.items())),
@@ -605,12 +656,18 @@ def compute_user_stats(all_plays, year):
     }
 
 
-def user_personality(s):
+def user_personality(s, year):
     peak = s["peak_hour"]
-    top_share = s["top_artist_plays"] / max(1, s["plays"])
-    top_alb_share = s["top_albums"][0][1] / max(1, s["plays"]) if s["top_albums"] else 0
-    avg_plays_per_artist = s["plays"] / max(1, s["unique_artists"])
+    plays = max(1, s["plays"])
+    top_share = s["top_artist_plays"] / plays
+    top_alb_share = s["top_albums"][0][1] / plays if s["top_albums"] else 0
+    top_trk_plays = s["top_tracks"][0][1] if s["top_tracks"] else 0
+    avg_plays_per_artist = plays / max(1, s["unique_artists"])
+    new_art_share = s["new_artists_count"] / max(1, s["unique_artists"])
+    distinct_monthly = len({m[0] for m in s["monthly_top_artists"] if m is not None})
+    avg_yr = s.get("avg_release_year")
 
+    # 1. Strong musical behavior traits first
     if top_share >= 0.22:
         return (
             "The Devotee",
@@ -621,15 +678,43 @@ def user_personality(s):
             "The Deep Diver",
             "You don't skim playlists—you live inside albums on repeat until you know every breath.",
         )
+    if top_trk_plays >= 100 or (top_trk_plays / plays >= 0.05 and top_trk_plays >= 20):
+        top_song = s["top_tracks"][0][0][0]
+        return (
+            "The Hit Repeater",
+            f'Once a track hooks you—like "{top_song}"—the repeat button never stands a chance.',
+        )
     if top_alb_share >= 0.14:
         return (
             "The Album Purist",
             "Front-to-back, track one to the finale. You still listen to records the way they were built.",
         )
+    if avg_yr and (year - avg_yr) >= 15:
+        return (
+            "The Time Traveler",
+            f"Your average track hails from {avg_yr}. Trends come and go—you stick with the classics.",
+        )
+    if s["new_artists_count"] >= 15 and new_art_share >= 0.35:
+        return (
+            "The Discovery Hunter",
+            f"{s['new_artists_count']} brand-new artists entered your rotation this year. Always chasing the next find.",
+        )
+    if distinct_monthly >= 8:
+        return (
+            "The Chameleon",
+            f"{distinct_monthly} different artists claimed your #1 spot across the year. Every month had its own soundtrack.",
+        )
     if s["unique_artists"] >= 140:
         return (
             "The Explorer",
             "You roamed wide across the library and rarely let the queue sit still.",
+        )
+
+    # 2. Listening rhythm & schedule traits
+    if s.get("weekend_share", 0) >= 0.45:
+        return (
+            "The Weekend Warrior",
+            "Saturday and Sunday are when your speakers really come alive.",
         )
     if peak in (5, 6, 7, 8, 9):
         return (
@@ -865,7 +950,7 @@ def artist_uri(art: ArtworkFetcher, thumb_map, fallback_map, artist, size=160):
 def build_individual_html(name, s, year, art: ArtworkFetcher):
     peak = s["peak_hour"]
     pm = s["peak_month"]
-    ptitle, pdesc = user_personality(s)
+    ptitle, pdesc = user_personality(s, year)
     yrs = [y for y in s["by_year_secs"] if y <= year][-7:]
     prev = s["by_year_secs"].get(year - 1)
 
@@ -932,6 +1017,29 @@ def build_individual_html(name, s, year, art: ArtworkFetcher):
         )
     )
 
+    # 4b. Top Artist Sprint (cumulative race Jan-Dec)
+    sprint_colors = ["#14f195", "#ff4f9a", "#06b6d4", "#ffb627", "#a78bfa"]
+    sprint_series = s["sprint_series"]
+    if len(sprint_series) >= 2:
+        if s["sprint_takeover"] is not None:
+            sp_head = f'{top_a} took the lead in {MONTHS[s["sprint_takeover"]]}.'
+        else:
+            sp_head = f'{top_a} led from start to finish.'
+        sp_legend = "".join(
+            f'<div class="sp-item"><i style="background:{sprint_colors[i]}"></i>'
+            f'<span>{e(a)}</span><b>{pts[-1]:,}</b></div>'
+            for i, (a, pts) in enumerate(sprint_series)
+        )
+        cards.append(
+            card(
+                "c15",
+                "Top artist sprint",
+                f'<h2>{e(sp_head)}</h2>'
+                f'<svg id="sprint" viewBox="0 0 340 185" width="100%"></svg>'
+                f'<div class="sp-legend">{sp_legend}</div>',
+            )
+        )
+
     # 5. Top 5 Albums
     top_alb_items = [
         (
@@ -969,6 +1077,27 @@ def build_individual_html(name, s, year, art: ArtworkFetcher):
             f'<p class="muted">{plural(s["unique_tracks"], "unique track")} played.</p>',
         )
     )
+
+    # 6b. New Discoveries (artists never played on Plex before this year)
+    if s["top_new_artists"]:
+        new_art_items = [
+            (
+                f'{e(a)}<small>First played {fmt_date_short(first_t)}</small>',
+                f"{n:,}",
+                artist_uri(art, s["art_thumb"], s["art_fallback"], a, 160),
+                a,
+            )
+            for a, n, first_t in s["top_new_artists"]
+        ]
+        cards.append(
+            card(
+                "c14",
+                f"New discoveries · {year}",
+                f'<h2>{plural(s["new_artists_count"], "brand-new artist")}.</h2>'
+                f'<ol class="rank">{rank_list(new_art_items)}</ol>'
+                f'<p class="muted">Artists you had never played on Plex before {year}.</p>',
+            )
+        )
 
     # 7. Top Genres & Release Decades
     genre_rows = []
@@ -1035,6 +1164,55 @@ def build_individual_html(name, s, year, art: ArtworkFetcher):
             f'<svg id="months" viewBox="0 0 340 170" width="100%"></svg>',
         )
     )
+
+    # 10b. Your Year in Chapters (monthly #1 artist)
+    active_chapters = [m for m in s["monthly_top_artists"] if m is not None]
+    if len(active_chapters) >= 3:
+        era_colors = [
+            "#7c3aed", "#e11d48", "#0284c7", "#059669", "#ea580c", "#4f46e5",
+            "#db2777", "#0f766e", "#b45309", "#1d4ed8", "#be123c", "#6d28d9",
+        ]
+        color_for = {}
+        for item in active_chapters:
+            a = item[0]
+            if a not in color_for:
+                color_for[a] = era_colors[len(color_for) % len(era_colors)]
+        distinct_n = len(color_for)
+        ch_head = (
+            f'{distinct_n} artists defined your year.'
+            if distinct_n <= 4
+            else f'{distinct_n} artists took turns at #1.'
+        )
+        ch_cells = []
+        for m_idx, item in enumerate(s["monthly_top_artists"]):
+            m_abbr = MONTHS[m_idx][:3]
+            is_peak = m_idx == pm
+            cls = "ch-cell peak" if is_peak else ("ch-cell" if item else "ch-cell empty")
+            if item:
+                a, cnt = item
+                col = color_for[a]
+                ch_cells.append(
+                    f'<div class="{cls}">'
+                    f'<div class="ch-top"><span class="ch-m">{m_abbr}</span><span class="ch-c">{cnt:,}</span></div>'
+                    f'<div class="ch-a"><i style="background:{col}"></i><span>{e(a)}</span></div>'
+                    f'</div>'
+                )
+            else:
+                ch_cells.append(
+                    f'<div class="{cls}">'
+                    f'<div class="ch-top"><span class="ch-m">{m_abbr}</span></div>'
+                    f'<div class="ch-a"><span>—</span></div>'
+                    f'</div>'
+                )
+        cards.append(
+            card(
+                "c16",
+                "Your year in chapters",
+                f'<h2>{e(ch_head)}</h2>'
+                f'<div class="chapters">{"".join(ch_cells)}</div>'
+                f'<p class="muted">Your #1 artist each month.</p>',
+            )
+        )
 
     # 11. Year Over Year
     if len(yrs) > 1:
@@ -1128,6 +1306,12 @@ def build_individual_html(name, s, year, art: ArtworkFetcher):
             f"bars2('decades',{json.dumps(dec_labels)},{json.dumps(dec_vals)},"
             f"{{color:'#a78bfa',hiColor:'#14f195',gap:10,dim:.5,hi:[{dec_hi}],valLabel:v=>Math.round(v/{s['plays']}*100)+'%'}});"
         )
+    if len(sprint_series) >= 2:
+        sp_payload = [
+            {"vals": pts, "color": sprint_colors[i], "top": i == 0}
+            for i, (_, pts) in enumerate(sprint_series)
+        ]
+        charts.append(f"sprintLines('sprint',{json.dumps(MON)},{json.dumps(sp_payload)});")
 
     title = f"{name}'s {year} in Music"
     return (
@@ -1446,6 +1630,27 @@ HEAD = r'''<!DOCTYPE html>
   .pill{display:inline-block;padding:6px 12px;border-radius:999px;background:rgba(255,255,255,.14);font-weight:800;font-size:12px}
   .pill-note{background:rgba(255,255,255,.1);border-radius:14px;padding:12px 14px;font-size:14px;line-height:1.35;font-weight:500}
   .pill-note.dark{background:rgba(0,0,0,.14)}
+
+  /* Year in chapters (monthly #1 artist grid) */
+  .chapters{display:grid;grid-template-columns:1fr 1fr;gap:7px}
+  .ch-cell{background:rgba(0,0,0,.09);border-radius:12px;padding:7px 10px;display:flex;flex-direction:column;gap:2px;min-width:0}
+  .ch-cell.peak{background:rgba(0,0,0,.16);box-shadow:inset 0 0 0 2px var(--ink)}
+  .ch-cell.empty{opacity:.45}
+  .ch-top{display:flex;justify-content:space-between;align-items:baseline;font-size:10px;font-weight:800;letter-spacing:.1em;text-transform:uppercase;opacity:.72}
+  .ch-c{letter-spacing:0;font-variant-numeric:tabular-nums}
+  .ch-a{display:flex;align-items:center;gap:6px;font-size:13.5px;font-weight:800;line-height:1.2;min-width:0}
+  .ch-a i{width:8px;height:8px;border-radius:50%;flex:none}
+  .ch-a span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+  /* Top Artist Sprint */
+  .sp-legend{display:grid;grid-template-columns:1fr 1fr;gap:6px 12px}
+  .sp-item{display:flex;align-items:center;gap:7px;font-size:12.5px;font-weight:700;min-width:0}
+  .sp-item i{width:10px;height:10px;border-radius:50%;flex:none}
+  .sp-item span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .sp-item b{opacity:.72;font-variant-numeric:tabular-nums;flex:none}
+  .sp-line{fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:1000;stroke-dashoffset:1000;transition:stroke-dashoffset 1.2s cubic-bezier(.22,1,.36,1)}
+  .card.on .sp-line{stroke-dashoffset:0}
+
   @media (max-height:740px){
     .inner{padding:calc(44px + env(safe-area-inset-top)) 22px calc(76px + env(safe-area-inset-bottom));gap:10px}
     .hero-art{width:110px;height:110px;border-radius:16px}
@@ -1453,6 +1658,9 @@ HEAD = r'''<!DOCTYPE html>
     ol.rank{gap:8px}
     ol.rank li{font-size:15px}
     ol.rank .n{font-size:20px;min-width:20px}
+    .chapters{gap:5px}
+    .ch-cell{padding:5px 8px}
+    .ch-a{font-size:12.5px}
   }
 
   /* Split bar (Together) */
@@ -1490,7 +1698,7 @@ HEAD = r'''<!DOCTYPE html>
   .c4{background:#0f172a}.c5{background:#3b1d70}.c6{background:#ffb627;color:var(--ink)}
   .c7{background:#2563eb}.c8{background:#d6ff3f;color:var(--ink)}.c9{background:#ff6b35;color:var(--ink)}
   .c10{background:#111827}.c11{background:#7c3aed}.c12{background:#06b6d4;color:var(--ink)}
-  .c13{background:#f43f5e}.c15{background:#0b0b0f}
+  .c13{background:#f43f5e}.c14{background:#14f195;color:var(--ink)}.c15{background:#0b0b0f}.c16{background:#fde047;color:var(--ink)}
 
   /* Chrome */
   .bars{position:fixed;top:calc(12px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);width:min(440px,calc(100% - 32px));display:flex;gap:4px;z-index:10}
@@ -1591,6 +1799,28 @@ FOOT = r'''
       el('rect',{x:gx+bw+1,y:H-bot-h2,width:bw,height:h2,rx:1.5,fill:opt.c2,opacity:.9},s);
       if(labels[i])el('text',{x:i===0?gx:(i===n-1?gx+gw:gx+gw/2),y:H-6,'text-anchor':i===0?'start':(i===n-1?'end':'middle'),'font-size':11,fill:'currentColor',opacity:.85},s).textContent=labels[i];
     }
+  }
+  function sprintLines(id,labels,series){
+    const s=document.getElementById(id);if(!s)return;
+    const W=340,H=+s.getAttribute('viewBox').split(' ')[3],top=14,bot=22,left=8,right=28;
+    const max=Math.max(1,...series.flatMap(d=>d.vals));
+    const pw=W-left-right,ph=H-top-bot,n=labels.length;
+    [0,.5,1].forEach(f=>{
+      const y=top+ph*(1-f);
+      el('line',{x1:left,y1:y,x2:W-right,y2:y,stroke:'rgba(255,255,255,.14)','stroke-dasharray':f===0?'':'3 3'},s);
+      if(f>0)el('text',{x:W-2,y:y+3,'text-anchor':'end','font-size':9,fill:'rgba(255,255,255,.5)'},s).textContent=Math.round(max*f).toLocaleString();
+    });
+    labels.forEach((lb,i)=>{
+      const x=left+(pw*i)/(n-1);
+      el('text',{x,y:H-5,'text-anchor':'middle','font-size':10,fill:'rgba(255,255,255,.7)'},s).textContent=lb;
+    });
+    [...series].reverse().forEach(d=>{
+      const pts=d.vals.map((v,i)=>[left+(pw*i)/(n-1),top+ph*(1-v/max)]);
+      const path=pts.map((p,i)=>(i===0?'M':'L')+p[0].toFixed(1)+','+p[1].toFixed(1)).join(' ');
+      el('path',{d:path,stroke:d.color,'stroke-width':d.top?3.4:2.3,class:'sp-line',opacity:d.top?1:.82},s);
+      const last=pts[pts.length-1];
+      el('circle',{cx:last[0],cy:last[1],r:d.top?4.2:3,fill:d.color},s);
+    });
   }
   __CHARTS__
 })();

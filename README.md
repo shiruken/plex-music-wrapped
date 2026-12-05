@@ -13,12 +13,13 @@ Real-time session monitors like Tautulli and Tracearr only log live streams and 
 **Individual decks (`<user>.html`)**
 - Total listening minutes, hours, plays, active days, and year-over-year change
 - #1 Artist spotlight with artwork and first play of the year
-- Top 5 Artists, Top 5 Albums, and Top 5 Songs (with embedded album/artist artwork)
+- Top 5 Artists, Top Artist Sprint (cumulative Jan–Dec race chart), Top 5 Albums, and Top 5 Songs (with embedded album/artist artwork)
+- New Discoveries (brand-new artists you'd never played on Plex in earlier years)
 - Top Genres & Release Decades breakdown
 - Biggest single listening day & longest consecutive-day streak
 - Full 24-hour listening clock and biggest day of the week
-- Month-by-month and multi-year listening charts
-- All-Time Hall of Fame across your full Plex history
+- Month-by-month listening chart and "Your year in chapters" (monthly #1 artist grid)
+- Multi-year listening chart and All-Time Hall of Fame across your full Plex history
 - Listening personality & screenshot-ready summary poster
 
 **Two-user Together deck (`together.html`)** *(generated automatically when 2+ users are selected)*
