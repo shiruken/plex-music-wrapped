@@ -45,22 +45,21 @@ cp .env.example .env
 # Set PLEX_INSECURE=true if your server uses a self-signed HTTPS cert
 ```
 
-2. Fetch and cache your Plex music history and library metadata:
+2. Generate your Wrapped HTML decks:
 
 ```bash
-python3 inspect_history.py --year 2026
+# Fetches and caches your Plex music history on first run, and generates decks for all active users
+python3 plex_music_wrapped.py --year 2026
 ```
 
-This prints your Plex account IDs and a listening summary, and saves a local cache to `data/plex_music_cache.json`.
-
-3. Generate the Wrapped HTML decks:
+Subsequent runs reuse the local cache (`data/plex_music_cache.json`) and artwork cache (`data/art_cache/`) so tweaking options is instant. Pass `--refresh` whenever you want to pull fresh plays from Plex:
 
 ```bash
-# Automatically includes all Plex users with plays in that year
-python3 plex_music_wrapped.py --year 2026
+# Refresh history from Plex and optionally map Plex usernames/IDs to friendly display names
+python3 plex_music_wrapped.py --year 2026 --refresh --users "1=Alice,2=Bob"
 
-# Optional: filter specific users or map Plex usernames/IDs to friendly display names
-python3 plex_music_wrapped.py --year 2026 --users "1=Alice,2=Bob"
+# Or inspect discovered Plex accounts and play counts before generating HTML
+python3 plex_music_wrapped.py --year 2026 --inspect
 ```
 
 Output files are written to `./wrapped/`:
@@ -85,11 +84,14 @@ Output files are written to `./wrapped/`:
 | :--- | :--- |
 | `--year` | Year to recap (default: current year) |
 | `--users` | Optional: comma-separated `accountID=DisplayName` or `username=DisplayName` pairs (default: all active Plex users) |
+| `--refresh` | Re-fetch music history and library metadata from Plex (updates the local cache) |
+| `--inspect` | Print discovered Plex accounts and listening summary, then exit without writing HTML |
 | `--exclude-artists` | Comma-separated artist names to exclude (e.g., sleep playlists) |
 | `--night-cutoff` | Drop plays from this hour (`0`–`23`) until 5 AM |
 | `--tz` | IANA timezone, e.g. `America/Los_Angeles` (default: local timezone) |
 | `--no-artwork` | Skip fetching and embedding album/artist artwork |
-| `--cache` | Path to history cache JSON (default: `data/plex_music_cache.json`) |
+| `--insecure` | Disable TLS certificate verification (for self-signed local certs) |
+| `--cache` | Path to local history cache JSON (default: `data/plex_music_cache.json`) |
 | `--out` | Output directory (default: `wrapped`) |
 
 ## Credits & License

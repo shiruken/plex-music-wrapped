@@ -1,20 +1,23 @@
 #!/usr/bin/env python3
 """
 plex_music_wrapped.py - Spotify Wrapped style static HTML recap for Plex/Plexamp,
-built from Plex's native play history (so offline Plexamp plays are included!).
+built directly from Plex's native play history (so offline Plexamp plays are included!).
 
 Adapted from rugged96/plex-wrapped (MIT License) with:
-  - Native Plex history & library metadata support (via inspect_history.py cache)
+  - Direct Plex native history & library metadata fetching with local JSON caching
   - Embedded compressed album/artist artwork via Plex's photo transcoder
   - Music-deep cards: Top Albums, Genres & Release Decades, Biggest Day & Streak,
-    Full 24-hour listening chart, and All-Time (2020-present) Hall of Fame
+    Full 24-hour listening chart, and All-Time Hall of Fame
   - Dedicated two-user "Together" deck: compatibility score, shared artists/tracks,
     "who listened first" timelines, signature divergences, and all-time overlap
 
 Zero external dependencies (Python 3.8+ standard library only).
 
 Usage:
+  cp .env.example .env   # set PLEX_URL and PLEX_TOKEN
+  python3 plex_music_wrapped.py --year 2026
   python3 plex_music_wrapped.py --year 2026 --users "1=Alice,2=Bob"
+  python3 plex_music_wrapped.py --year 2026 --refresh
 """
 
 import argparse
@@ -103,6 +106,188 @@ def fmt_date_short(d):
 
 def slug(s):
     return re.sub(r"[^\w.-]+", "_", s.strip().lower()).strip("_") or "user"
+
+
+# ---------- Plex API client & cache ----------
+def http_json(url, headers=None, timeout=120, ssl_ctx=None):
+    req = urllib.request.Request(url, headers=headers or {})
+    with urllib.request.urlopen(req, timeout=timeout, context=ssl_ctx) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+class PlexClient:
+    def __init__(self, base_url: str, token: str, insecure: bool = False):
+        self.base_url = base_url.rstrip("/")
+        self.token = token
+        self.ssl_ctx = make_ssl_context(insecure)
+
+    def get(self, path: str, params=None):
+        query = dict(params or {})
+        query["X-Plex-Token"] = self.token
+        qs = urllib.parse.urlencode(query)
+        url = f"{self.base_url}{path}?{qs}"
+        return http_json(url, headers={"Accept": "application/json"}, ssl_ctx=self.ssl_ctx)
+
+    def get_accounts(self):
+        data = self.get("/accounts")
+        accounts = data.get("MediaContainer", {}).get("Account", [])
+        return {str(a["id"]): a.get("name") or f"Account {a['id']}" for a in accounts}
+
+    def get_music_sections(self):
+        data = self.get("/library/sections")
+        dirs = data.get("MediaContainer", {}).get("Directory", [])
+        return [
+            {"id": str(d["key"]), "title": d.get("title", "Music")}
+            for d in dirs
+            if d.get("type") == "artist"
+        ]
+
+    def get_history_for_section(self, section_id: str, page_size: int = 1000):
+        items = []
+        start = 0
+        while True:
+            data = self.get(
+                "/status/sessions/history/all",
+                {
+                    "sort": "viewedAt:desc",
+                    "librarySectionID": section_id,
+                    "X-Plex-Container-Start": start,
+                    "X-Plex-Container-Size": page_size,
+                },
+            )
+            mc = data.get("MediaContainer", {})
+            batch = mc.get("Metadata", [])
+            if not batch:
+                break
+            items.extend(batch)
+            total = mc.get("totalSize")
+            start += len(batch)
+            if (total is not None and start >= int(total)) or len(batch) < page_size:
+                break
+        return items
+
+    def get_section_tracks(self, section_id: str, page_size: int = 2000):
+        tracks = {}
+        start = 0
+        while True:
+            data = self.get(
+                f"/library/sections/{section_id}/all",
+                {
+                    "type": 10,  # track
+                    "X-Plex-Container-Start": start,
+                    "X-Plex-Container-Size": page_size,
+                },
+            )
+            mc = data.get("MediaContainer", {})
+            batch = mc.get("Metadata", [])
+            if not batch:
+                break
+            for t in batch:
+                rk = str(t.get("ratingKey", ""))
+                if not rk:
+                    continue
+                tracks[rk] = {
+                    "ratingKey": rk,
+                    "title": t.get("title"),
+                    "parentTitle": t.get("parentTitle"),
+                    "grandparentTitle": t.get("grandparentTitle"),
+                    "originalTitle": t.get("originalTitle"),
+                    "duration": t.get("duration"),
+                    "parentYear": t.get("parentYear") or t.get("year"),
+                    "thumb": t.get("thumb") or t.get("parentThumb"),
+                    "grandparentThumb": t.get("grandparentThumb"),
+                    "parentRatingKey": str(t.get("parentRatingKey", "")),
+                    "grandparentRatingKey": str(t.get("grandparentRatingKey", "")),
+                    "userRating": t.get("userRating"),
+                }
+            total = mc.get("totalSize")
+            start += len(batch)
+            if (total is not None and start >= int(total)) or len(batch) < page_size:
+                break
+        return tracks
+
+    def get_section_artists(self, section_id: str):
+        data = self.get(f"/library/sections/{section_id}/all", {"type": 8})
+        artists = {}
+        for a in data.get("MediaContainer", {}).get("Metadata", []):
+            rk = str(a.get("ratingKey", ""))
+            if not rk:
+                continue
+            artists[rk] = {
+                "title": a.get("title"),
+                "thumb": a.get("thumb"),
+                "genres": [g["tag"] for g in a.get("Genre", []) if "tag" in g],
+                "styles": [s["tag"] for s in a.get("Style", []) if "tag" in s],
+                "moods": [m["tag"] for m in a.get("Mood", []) if "tag" in m],
+            }
+        return artists
+
+
+def fetch_plex_cache(plex_url: str, plex_token: str, cache_path: str, insecure: bool = False):
+    plex = PlexClient(plex_url, plex_token, insecure=insecure)
+    print(f"Connecting to Plex at {plex_url} ...")
+    try:
+        accounts = plex.get_accounts()
+        music_sections = plex.get_music_sections()
+    except urllib.error.URLError as exc:
+        print(f"ERROR: Could not reach Plex server: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+    if not music_sections:
+        print("ERROR: No music libraries found on this Plex server.", file=sys.stderr)
+        sys.exit(1)
+
+    all_history = []
+    all_tracks = {}
+    all_artists = {}
+
+    for sec in music_sections:
+        sid = sec["id"]
+        print(f"Fetching play history for '{sec['title']}' (section {sid}) ...")
+        hist = plex.get_history_for_section(sid)
+        track_hist = [h for h in hist if h.get("type") == "track" or h.get("grandparentTitle")]
+        all_history.extend(track_hist)
+        print(f"  Retrieved {len(track_hist):,} plays")
+
+        print(f"Fetching track & artist metadata for '{sec['title']}' ...")
+        sec_tracks = plex.get_section_tracks(sid)
+        sec_artists = plex.get_section_artists(sid)
+        all_tracks.update(sec_tracks)
+        all_artists.update(sec_artists)
+        print(f"  Indexed {len(sec_tracks):,} tracks and {len(sec_artists):,} artists")
+
+    cache = {
+        "fetched_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "plex_url": plex_url,
+        "accounts": accounts,
+        "music_sections": music_sections,
+        "history": all_history,
+        "tracks": all_tracks,
+        "artists": all_artists,
+    }
+    os.makedirs(os.path.dirname(cache_path) or ".", exist_ok=True)
+    with open(cache_path, "w", encoding="utf-8") as f:
+        json.dump(cache, f)
+    size_mb = os.path.getsize(cache_path) / (1024 * 1024)
+    print(f"Saved cache to {cache_path} ({size_mb:.2f} MB)\n")
+    return cache
+
+
+def print_inspect_summary(cache, by_account, year):
+    accounts = {str(k): v for k, v in cache.get("accounts", {}).items()}
+    print(f"Plex accounts ({len(accounts)}):")
+    for aid, name in sorted(accounts.items(), key=lambda kv: int(kv[0]) if kv[0].isdigit() else 999999999):
+        plays = by_account.get(aid, [])
+        if not plays and aid == "0":
+            continue
+        by_yr = Counter(p["year"] for p in plays)
+        yr_str = ", ".join(f"{y}: {c:,}" for y, c in sorted(by_yr.items())) or "no plays"
+        print(f"  [{aid}] {name} — {len(plays):,} total plays ({yr_str})")
+        cur = [p for p in plays if p["year"] == year]
+        if cur:
+            mins = sum(p["secs"] for p in cur) // 60
+            top3 = ", ".join(f"{a} ({c})" for a, c in Counter(p["artist"] for p in cur).most_common(3))
+            print(f"       {year}: {len(cur):,} plays · {mins:,} min · Top: {top3}")
 
 
 # ---------- artwork fetcher & cache ----------
@@ -1421,42 +1606,46 @@ def main():
     p = argparse.ArgumentParser(
         description="Generate Spotify Wrapped style static HTML pages from Plex native music history."
     )
-    p.add_argument(
-        "--cache",
-        default="data/plex_music_cache.json",
-        help="Path to JSON cache created by inspect_history.py",
-    )
-    p.add_argument("--plex-url", default=os.environ.get("PLEX_URL"))
-    p.add_argument("--plex-token", default=os.environ.get("PLEX_TOKEN"))
+    p.add_argument("--plex-url", default=os.environ.get("PLEX_URL"), help="Plex server URL (or PLEX_URL in .env)")
+    p.add_argument("--plex-token", default=os.environ.get("PLEX_TOKEN"), help="Plex token (or PLEX_TOKEN in .env)")
     p.add_argument(
         "--insecure",
         action="store_true",
         default=os.environ.get("PLEX_INSECURE", "").lower() in ("1", "true", "yes"),
-        help="Disable TLS certificate verification when fetching artwork from Plex",
+        help="Disable TLS certificate verification (for self-signed local certs)",
     )
-    p.add_argument("--year", type=int, default=dt.date.today().year)
+    p.add_argument("--year", type=int, default=dt.date.today().year, help="Year to recap (default: current year)")
     p.add_argument(
         "--users",
-        help='Comma list of accountID/username=DisplayName, e.g. "1=Alice,2=Bob"',
+        help='Optional comma list of accountID/username=DisplayName, e.g. "1=Alice,2=Bob" (default: all active users)',
     )
-    p.add_argument("--exclude-artists", default="", help='Comma list of artists to exclude')
+    p.add_argument("--exclude-artists", default="", help="Comma list of artists to exclude")
     p.add_argument("--night-cutoff", type=int, help="Optional: drop plays from this hour (0-23) until 5 AM")
     p.add_argument("--tz", help="IANA timezone, e.g. America/Los_Angeles (default: local)")
+    p.add_argument("--refresh", action="store_true", help="Re-fetch music history and metadata from Plex")
+    p.add_argument("--inspect", action="store_true", help="Print discovered Plex accounts and listening summary, then exit")
     p.add_argument("--no-artwork", action="store_true", help="Skip fetching/embedding album & artist artwork")
+    p.add_argument(
+        "--cache",
+        default="data/plex_music_cache.json",
+        help="Path to local Plex history cache JSON (default: data/plex_music_cache.json)",
+    )
     p.add_argument("--out", default="wrapped", help="Output directory (default: wrapped)")
     args = p.parse_args()
 
-    if not os.path.exists(args.cache):
-        p.error(f"Cache file not found: {args.cache}. Run inspect_history.py first.")
-
-    with open(args.cache, encoding="utf-8") as f:
-        cache = json.load(f)
+    if args.refresh or not os.path.exists(args.cache):
+        if not args.plex_url or not args.plex_token:
+            p.error(
+                f"Cache not found ({args.cache}) or --refresh requested; "
+                "set PLEX_URL and PLEX_TOKEN in .env or pass --plex-url and --plex-token."
+            )
+        cache = fetch_plex_cache(args.plex_url, args.plex_token, args.cache, insecure=args.insecure)
+    else:
+        with open(args.cache, encoding="utf-8") as f:
+            cache = json.load(f)
 
     accounts = cache.get("accounts", {})
     plex_url = args.plex_url or cache.get("plex_url")
-    user_list = parse_user_map(args.users, accounts)
-    if not user_list:
-        p.error("No matching users found.")
 
     by_account = enrich_history(
         cache["history"],
@@ -1466,6 +1655,14 @@ def main():
         args.exclude_artists.split(","),
         args.night_cutoff,
     )
+
+    if args.inspect:
+        print_inspect_summary(cache, by_account, args.year)
+        return
+
+    user_list = parse_user_map(args.users, accounts)
+    if not user_list:
+        p.error("No matching users found.")
 
     art = ArtworkFetcher(
         plex_url,
@@ -1509,8 +1706,9 @@ def main():
         with open(tg_path, "w", encoding="utf-8") as f:
             f.write(tg_html)
         kb = os.path.getsize(tg_path) / 1024
+        comb_mins = s1["total_secs"] // 60 + s2["total_secs"] // 60
         print(
-            f"Wrote {tg_path}  ({tg['combined_secs']//60:,} combined min, "
+            f"Wrote {tg_path}  ({comb_mins:,} combined min, "
             f"{tg['compat_score']}% compatibility, {kb:.0f} KB)"
         )
         index_entries.append(
